@@ -53,6 +53,7 @@ async function boot() {
     if (isSelfCheck) {
       await runSelfCheck(listen)
       server.close()
+      writeSelfCheckMarker()
       app.exit(0)
       return
     }
@@ -81,6 +82,16 @@ async function boot() {
     app.quit()
   })
   app.on('before-quit', closeServer)
+}
+
+function writeSelfCheckMarker() {
+  const marker = process.env.POPDOWNLOADER_SELF_CHECK_FILE
+
+  if (!marker) {
+    return
+  }
+
+  fs.writeFileSync(marker, 'ok\n')
 }
 
 function assertFrontendBuild() {

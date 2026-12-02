@@ -120,7 +120,7 @@ jobs:
       - run: npm run build
 
       - name: Package portable exe
-        run: npx electron-builder --win portable --x64
+        run: npx electron-builder --win portable --x64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
@@ -136,10 +136,23 @@ jobs:
           if (-not $native) { throw 'better_sqlite3.node was not packaged' }
           Write-Host "ffmpeg $($ffmpeg[0].FullName)"
           Write-Host "sqlite $($native.FullName)"
+          $marker = Join-Path $env:RUNNER_TEMP 'popd-self-check.txt'
+          if (Test-Path $marker) { Remove-Item $marker -Force }
           $env:POPDOWNLOADER_SELF_CHECK = '1'
+          $env:POPDOWNLOADER_SELF_CHECK_FILE = $marker
           $env:PORT = '17810'
-          & $exe.FullName
-          if ($LASTEXITCODE -ne 0) { throw "self-check exited $LASTEXITCODE" }
+          # The packaged exe is a Windows GUI binary, so PowerShell does not
+          # record its exit code. Wait until the app writes the marker instead.
+          Start-Process -FilePath $exe.FullName -WindowStyle Hidden | Out-Null
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path $marker)) {
+            Start-Sleep -Milliseconds 250
+          }
+          Get-Process PopDownloader -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not (Test-Path $marker)) { throw 'packaged self-check did not finish' }
+          $markerText = Get-Content $marker -Raw
+          if ($markerText.Trim() -ne 'ok') { throw "unexpected self-check marker: $markerText" }
+          Write-Host 'packaged self-check ok'
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
