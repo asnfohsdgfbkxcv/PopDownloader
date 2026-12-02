@@ -1,20 +1,36 @@
-# 使用官方 Node.js 镜像作为基础镜像
-FROM node:18-slim
+# 上游 Dockerfile 使用 Node 18 且没有构建前端。
+# Vite 8 需要 Node 20.19+ 或 22.12+，这里用 Node 22，并先 npm run build。
+FROM node:22-bookworm-slim AS build
 
-# 设置工作目录
 WORKDIR /usr/src/app
 
-# 复制 package.json 和 package-lock.json（如果存在）
-COPY package*.json ./
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
 
-# 安装项目依赖
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
-# 复制整个项目到容器内
 COPY . .
+RUN npm run build
 
-# 暴露容器端口，需与 server/index.js 中的默认端口 3001 保持一致
-EXPOSE 3001
+FROM node:22-bookworm-slim
 
-# 设置容器启动时运行的命令
+WORKDIR /usr/src/app
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+COPY --from=build /usr/src/app/dist ./dist
+COPY server ./server
+COPY tools ./tools
+
+ENV PORT=17810
+ENV HOST=0.0.0.0
+EXPOSE 17810
+
 CMD ["npm", "start"]

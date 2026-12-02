@@ -1,0 +1,164 @@
+name: Build Windows desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - v*
+    paths:
+      - server/**
+      - src/**
+      - electron/**
+      - tools/**
+      - index.html
+      - vite.config.mjs
+      - package.json
+      - package-lock.json
+      - electron-builder.yml
+      - .github/workflows/release-windows.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install compilers for optional better-sqlite3
+        run: sudo apt-get update && sudo apt-get install -y python3 make g++
+
+      - run: npm ci
+
+      - run: npm run build
+
+      - name: Check native modules and the default port
+        run: |
+          set -euo pipefail
+          node --check server/index.js
+          node --check server/config/listen.js
+          node --check electron/main.js
+          node --check electron/listen-config.js
+          node --check electron/child-process-asar.js
+          node .github/scripts/check-packaging.js
+          HOST=127.0.0.1 node server/index.js > /tmp/popd.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          ok=0
+          for _ in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:17810/api/health > /tmp/popd-health.json; then
+              ok=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [ "$ok" != 1 ]; then
+            echo "server did not start"
+            cat /tmp/popd.log
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          data = json.load(open('/tmp/popd-health.json'))
+          assert data['port'] == 17810, data
+          assert data['message'] == 'PopDownloader local API is running', data
+          print('health-ok', data)
+          PY
+          python3 - <<'PY'
+          import json, urllib.request
+          page = urllib.request.urlopen('http://127.0.0.1:17810/').read().decode()
+          assert 'id="app"' in page
+          print('frontend-ok')
+          PY
+          if curl -fsS --max-time 2 http://127.0.0.1:3001/api/health; then
+            echo "server unexpectedly answered on port 3001"
+            exit 1
+          fi
+          grep -q "127.0.0.1:17810" /tmp/popd.log
+
+  windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Confirm ffmpeg and better-sqlite3 on Node 22
+        shell: pwsh
+        run: |
+          node -e "const fs=require('fs'); const Database=require('better-sqlite3'); const db=new Database(':memory:'); db.close(); const p=require('@ffmpeg-installer/ffmpeg').path; if(!fs.existsSync(p)) throw new Error('missing ffmpeg '+p); console.log('node-native-ok', p);"
+
+      - name: Rebuild native modules for Electron
+        run: npx electron-builder install-app-deps
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Confirm better-sqlite3 loads in Electron
+        shell: pwsh
+        run: |
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          npx electron -e "const Database=require('better-sqlite3'); const db=new Database(':memory:'); db.close(); const fs=require('fs'); const p=require('@ffmpeg-installer/ffmpeg').path; if(!fs.existsSync(p)) throw new Error(p); console.log('electron-native-ok', process.versions.electron, p);"
+
+      - run: npm run build
+
+      - name: Package portable exe
+        run: npx electron-builder --win portable --x64
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Self-check the unpacked app
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse release\win-unpacked -Filter PopDownloader.exe | Select-Object -First 1
+          if (-not $exe) { throw 'PopDownloader.exe was not packaged' }
+          $ffmpeg = @(Get-ChildItem -Recurse release\win-unpacked -Filter ffmpeg.exe | Where-Object { $_.FullName -match 'app\.asar\.unpacked' })
+          if ($ffmpeg.Count -lt 1) { throw 'ffmpeg.exe was not unpacked from the asar' }
+          $native = Get-ChildItem -Recurse release\win-unpacked -Filter better_sqlite3.node | Select-Object -First 1
+          if (-not $native) { throw 'better_sqlite3.node was not packaged' }
+          Write-Host "ffmpeg $($ffmpeg[0].FullName)"
+          Write-Host "sqlite $($native.FullName)"
+          $env:POPDOWNLOADER_SELF_CHECK = '1'
+          $env:PORT = '17810'
+          & $exe.FullName
+          if ($LASTEXITCODE -ne 0) { throw "self-check exited $LASTEXITCODE" }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-${{ github.sha }}
+          name: PopDownloader Windows desktop
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: release/PopDownloader-win-x64.exe
+          body: |
+            Windows portable build. Double-click `PopDownloader-win-x64.exe`. Node.js is not required.
+
+            The window is the upstream web UI. On Windows, one-click login still reads the local Soda Music client cookies. QR login and cookie-file login stay available.
+
+            Default address: http://127.0.0.1:17810
+            Change the port with `--port`, the `PORT` environment variable, or `%APPDATA%\PopDownloader\config.json`.
+
+            This build tracks https://github.com/SaKongA/PopDownloader
+            Commit: ${{ github.sha }}
+
+            The upstream disclaimer still applies. This packaging does not bypass membership or paid restrictions.
+            The exe is unsigned, so Windows SmartScreen may warn before the first launch.

@@ -1,0 +1,25 @@
+appId: dev.popdownloader.desktop
+productName: PopDownloader
+executableName: PopDownloader
+copyright: Copyright © SaKongA. Personal desktop packaging of the upstream project.
+directories:
+  output: release
+files:
+  - dist/**/*
+  - server/**/*
+  - electron/**/*
+  - package.json
+asar: true
+asarUnpack:
+  - "**/node_modules/@ffmpeg-installer/**"
+  - "**/node_modules/better-sqlite3/**"
+npmRebuild: true
+publish: null
+win:
+  signAndEditExecutable: false
+  target:
+    - target: portable
+      arch:
+        - x64
+portable:
+  artifactName: PopDownloader-win-x64.exe

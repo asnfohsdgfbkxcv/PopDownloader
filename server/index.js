@@ -2,9 +2,11 @@ const express = require('express')
 const path = require('path')
 const fs = require('fs')
 const apiDefinitions = require('./apis')
+const { resolveHost, resolvePort } = require('./config/listen')
 
 const app = express()
-const port = process.env.PORT || 3001
+const port = resolvePort()
+const host = resolveHost()
 const distPath = path.join(__dirname, '..', 'dist')
 
 app.use(express.json())
@@ -22,6 +24,18 @@ if (fs.existsSync(distPath)) {
   })
 }
 
-app.listen(port, () => {
-  console.log(`PopDownloader server listening on http://localhost:${port}`)
-})
+function onListening() {
+  const address = server.address()
+  const shownHost = address && typeof address === 'object' ? address.address : 'localhost'
+  console.log(`PopDownloader server listening on http://${shownHost}:${port}`)
+}
+
+const server = host
+  ? app.listen(port, host, onListening)
+  : app.listen(port, onListening)
+
+module.exports = {
+  app,
+  server,
+  port,
+}

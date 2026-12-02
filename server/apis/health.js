@@ -1,3 +1,5 @@
+const { resolvePort } = require('../config/listen')
+
 const request = {
   method: 'get',
   path: '/api/health',
@@ -9,7 +11,7 @@ const request = {
 const response = {
   message: 'PopDownloader local API is running',
   author: 'jason',
-  port: 3001,
+  port: resolvePort(),
 }
 
 module.exports = {
@@ -22,7 +24,7 @@ module.exports = {
     res.json({
       message: response.message,
       author: response.author,
-      port: process.env.PORT || response.port,
+      port: resolvePort(),
     })
   },
 }
