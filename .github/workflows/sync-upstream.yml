@@ -16,6 +16,8 @@ concurrency:
 
 jobs:
   sync:
+    # Never run the sync publisher from a candidate branch.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,9 +25,11 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Merge upstream/main
+      - name: Merge upstream into an independent candidate
         id: merge
+        shell: bash
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           before="$(git rev-parse HEAD)"
@@ -33,19 +37,50 @@ jobs:
           after="$(git rev-parse HEAD)"
           if [ "$before" = "$after" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            git push origin HEAD:main
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          candidate="$(git symbolic-ref --short HEAD)"
+          case "$candidate" in sync/upstream-*) ;; *) echo "Refusing unexpected branch"; exit 1 ;; esac
+          git merge-base --is-ancestor "$before" "$after"
+          # A deterministic branch for this base/upstream pair is never overwritten.
+          set +e
+          git ls-remote --exit-code --heads origin "refs/heads/$candidate" >/dev/null
+          existing=$?
+          set -e
+          if [ "$existing" -eq 0 ]; then
+            echo "Candidate $candidate already exists; inspect its validation run or dispatch it manually."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$existing" -ne 2 ]; then
+            echo "Cannot establish whether the candidate already exists."
+            exit 1
+          fi
+          git push origin "HEAD:refs/heads/$candidate"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+          echo "candidate_sha=$after" >> "$GITHUB_OUTPUT"
 
-      - name: Build Windows exe after a real sync
+      - name: Dispatch verify-only Windows build for the candidate
         if: steps.merge.outputs.changed == 'true'
         uses: actions/github-script@v7
+        env:
+          CANDIDATE_REF: ${{ steps.merge.outputs.candidate }}
+          CANDIDATE_SHA: ${{ steps.merge.outputs.candidate_sha }}
         with:
           script: |
             await github.rest.actions.createWorkflowDispatch({
               owner: context.repo.owner,
               repo: context.repo.repo,
               workflow_id: 'release-windows.yml',
-              ref: 'main',
+              ref: process.env.CANDIDATE_REF,
+              inputs: { publish: 'false', expected_sha: process.env.CANDIDATE_SHA },
             })
+
+      - name: Record required follow-up
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          CANDIDATE_REF: ${{ steps.merge.outputs.candidate }}
+          CANDIDATE_SHA: ${{ steps.merge.outputs.candidate_sha }}
+        run: |
+          printf 'Candidate: `%s` (commit `%s`)\n\n' "$CANDIDATE_REF" "$CANDIDATE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Wait for both verification and Windows packaging checks on this exact commit, review changes, then merge through a PR. This job never merges main or publishes a release.' >> "$GITHUB_STEP_SUMMARY"

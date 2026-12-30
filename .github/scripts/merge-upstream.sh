@@ -1,73 +1,48 @@
 #!/usr/bin/env bash
-# Merge upstream/main into the current branch.
-# Packaging-only conflicts stay on this fork. Other conflicts stop the sync.
+# Create an independent candidate from main. Never auto-resolve conflicts.
 set -euo pipefail
-
 cd "$(git rev-parse --show-toplevel)"
 
+test "$(git symbolic-ref --short HEAD)" = main
+test -z "$(git status --porcelain)"
+base="$(git rev-parse HEAD)"
 upstream_url="https://github.com/SaKongA/PopDownloader.git"
-
 if git remote get-url upstream >/dev/null 2>&1; then
   git remote set-url upstream "$upstream_url"
 else
   git remote add upstream "$upstream_url"
 fi
 
-git fetch upstream main
-
-if git merge-base --is-ancestor upstream/main HEAD; then
+git fetch --no-tags upstream refs/heads/main:refs/remotes/upstream/main
+upstream_sha="$(git rev-parse refs/remotes/upstream/main)"
+if git merge-base --is-ancestor "$upstream_sha" "$base"; then
   echo "Upstream main is already merged."
-else
-  set +e
-  git merge upstream/main --no-edit -m "Merge upstream/main into main"
-  status=$?
-  set -e
-
-  if [[ "$status" -ne 0 ]]; then
-    mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
-
-    if [[ "${#conflicts[@]}" -eq 0 ]]; then
-      echo "Merge failed without file conflicts."
-      git status
-      exit 1
-    fi
-
-    echo "Conflicted files:"
-    printf '  %s\n' "${conflicts[@]}"
-
-    bad=0
-
-    for file in "${conflicts[@]}"; do
-      [[ -z "$file" ]] && continue
-
-      case "$file" in
-        electron/*|.github/*|Dockerfile|electron-builder.yml|.nvmrc|.dockerignore)
-          git checkout --ours -- "$file"
-          git add -- "$file"
-          ;;
-        README.md)
-          # Take upstream text, then the script below puts our section back.
-          git checkout --theirs -- "$file"
-          git add -- "$file"
-          ;;
-        *)
-          echo "Refusing to auto-resolve non-packaging conflict: $file"
-          bad=1
-          ;;
-      esac
-    done
-
-    if [[ "$bad" -ne 0 ]]; then
-      exit 1
-    fi
-
-    git commit -m "Merge upstream/main, keeping desktop packaging changes"
-  fi
+  exit 0
 fi
 
-node .github/scripts/ensure-desktop-readme.js
+candidate="sync/upstream-${base:0:12}-${upstream_sha:0:12}"
+git switch -c "$candidate"
+if ! git merge --no-ff --no-edit -m "Merge upstream/main into $candidate" "$upstream_sha"; then
+  echo "Automatic sync stopped. Resolve conflicts manually on a candidate, then verify."
+  git diff --name-only --diff-filter=U
+  git merge --abort || true
+  exit 1
+fi
 
+# Never execute newly merged workflow/helper code using the write token.
+# A workflow/helper change needs explicit review, even if Git merged it cleanly.
+if ! git diff --quiet "$base" HEAD -- .github; then
+  echo "Automation/helper files changed upstream; manual review required before candidate dispatch."
+  git diff --name-only "$base" HEAD -- .github
+  exit 1
+fi
+
+# Refuse unexpected symlinks in the retained README workflow.
+test -f README.md && test ! -L README.md
+node .github/scripts/ensure-desktop-readme.js
 if ! git diff --quiet -- README.md; then
-  git add README.md
+  git add -- README.md
   git commit -m "Restore desktop README section after upstream merge"
 fi
+git merge-base --is-ancestor "$base" HEAD
+git merge-base --is-ancestor "$upstream_sha" HEAD
